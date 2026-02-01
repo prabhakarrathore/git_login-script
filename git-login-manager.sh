@@ -266,6 +266,92 @@ setup_ssh_keys() {
     test_github_ssh
 }
 
+# Function to remove SSH keys
+remove_ssh_keys() {
+    echo ""
+    print_info "=== Remove SSH Keys ==="
+    
+    # Check for existing keys
+    local keys_found=()
+    local key_files=()
+    
+    if [ -f ~/.ssh/id_ed25519 ]; then
+        keys_found+=("Ed25519 (~/.ssh/id_ed25519)")
+        key_files+=("$HOME/.ssh/id_ed25519")
+    fi
+    
+    if [ -f ~/.ssh/id_rsa ]; then
+        keys_found+=("RSA (~/.ssh/id_rsa)")
+        key_files+=("$HOME/.ssh/id_rsa")
+    fi
+    
+    if [ -f ~/.ssh/id_ecdsa ]; then
+        keys_found+=("ECDSA (~/.ssh/id_ecdsa)")
+        key_files+=("$HOME/.ssh/id_ecdsa")
+    fi
+    
+    if [ -f ~/.ssh/id_dsa ]; then
+        keys_found+=("DSA (~/.ssh/id_dsa)")
+        key_files+=("$HOME/.ssh/id_dsa")
+    fi
+    
+    if [ ${#keys_found[@]} -eq 0 ]; then
+        print_warning "No SSH keys found"
+        return
+    fi
+    
+    echo ""
+    print_warning "Found the following SSH keys:"
+    for key in "${keys_found[@]}"; do
+        echo "  - $key"
+    done
+    
+    echo ""
+    print_warning "This will remove both private and public keys!"
+    read -p "Are you sure you want to remove these keys? (y/n): " confirm
+    
+    if [[ ! $confirm =~ ^[Yy]$ ]]; then
+        print_info "Cancelled"
+        return
+    fi
+    
+    echo ""
+    print_info "Removing SSH keys..."
+    
+    # Remove keys from SSH agent first
+    for key_file in "${key_files[@]}"; do
+        if [ -f "$key_file" ]; then
+            # Try to remove from SSH agent
+            ssh-add -d "$key_file" 2>/dev/null && print_success "Removed from SSH agent: $(basename $key_file)"
+            
+            # Remove private key
+            rm -f "$key_file"
+            print_success "Removed: $key_file"
+            
+            # Remove public key
+            if [ -f "${key_file}.pub" ]; then
+                rm -f "${key_file}.pub"
+                print_success "Removed: ${key_file}.pub"
+            fi
+        fi
+    done
+    
+    # List remaining keys in SSH agent
+    echo ""
+    if ssh-add -l &>/dev/null; then
+        print_info "Remaining keys in SSH agent:"
+        ssh-add -l
+    else
+        print_success "All keys removed from SSH agent"
+    fi
+    
+    echo ""
+    print_success "SSH keys removed successfully!"
+    print_info "You may need to remove the public key from GitHub/GitLab:"
+    echo "  GitHub: https://github.com/settings/keys"
+    echo "  GitLab: https://gitlab.com/-/profile/keys"
+}
+
 # Function to test GitHub SSH connection
 test_github_ssh() {
     echo ""
@@ -276,6 +362,271 @@ test_github_ssh() {
     else
         print_warning "SSH connection test completed. Check the output above."
     fi
+}
+
+# Function to clear HTTPS credentials
+clear_credentials() {
+    echo ""
+    print_info "=== Clear Stored Credentials ==="
+    
+    print_warning "This will remove all stored Git credentials"
+    read -p "Are you sure you want to continue? (y/n): " confirm
+    
+    if [[ ! $confirm =~ ^[Yy]$ ]]; then
+        print_info "Cancelled"
+        return
+    fi
+    
+    # Clear credential cache
+    if git config --global credential.helper | grep -q "cache"; then
+        echo ""
+        print_info "Clearing credential cache..."
+        git credential-cache exit 2>/dev/null
+        print_success "Credential cache cleared"
+    fi
+    
+    # Remove stored credentials file
+    if [ -f ~/.git-credentials ]; then
+        echo ""
+        print_info "Removing stored credentials file..."
+        rm -f ~/.git-credentials
+        print_success "Stored credentials file removed"
+    fi
+    
+    # Clear GitHub CLI credentials
+    if [ -d ~/.config/gh ]; then
+        echo ""
+        read -p "Clear GitHub CLI credentials too? (y/n): " clear_gh
+        if [[ $clear_gh =~ ^[Yy]$ ]]; then
+            rm -rf ~/.config/gh
+            print_success "GitHub CLI credentials cleared"
+        fi
+    fi
+    
+    echo ""
+    print_success "All credentials cleared!"
+    print_info "You'll be prompted for credentials on your next Git operation"
+}
+
+# Function to check which account is authenticated
+check_current_account() {
+    echo ""
+    print_info "=== Check Current GitHub Account ==="
+    
+    echo ""
+    print_info "Attempting to identify authenticated account..."
+    
+    # Method 1: Check if GitHub CLI is installed and authenticated
+    if command -v gh &> /dev/null; then
+        echo ""
+        print_info "Checking GitHub CLI authentication..."
+        local gh_user=$(gh api user --jq .login 2>/dev/null)
+        if [ -n "$gh_user" ]; then
+            print_success "GitHub CLI authenticated as: $gh_user"
+        else
+            print_warning "GitHub CLI not authenticated"
+        fi
+    fi
+    
+    # Method 2: Check SSH authentication
+    echo ""
+    print_info "Checking SSH authentication..."
+    local ssh_output=$(ssh -T git@github.com 2>&1)
+    if echo "$ssh_output" | grep -q "successfully authenticated"; then
+        local ssh_user=$(echo "$ssh_output" | grep -oP "Hi \K[^!]+")
+        print_success "SSH authenticated as: $ssh_user"
+    else
+        print_warning "SSH not authenticated or not configured"
+    fi
+    
+    # Method 3: Check stored HTTPS credentials
+    echo ""
+    print_info "Checking stored HTTPS credentials..."
+    if [ -f ~/.git-credentials ]; then
+        print_success "Credentials file exists at ~/.git-credentials"
+        echo ""
+        print_warning "Credentials file contains (showing format only):"
+        # Show format but mask actual credentials
+        local cred_count=$(grep -c "https://" ~/.git-credentials 2>/dev/null || echo "0")
+        echo "  Found $cred_count credential(s) stored"
+        
+        # Extract username from credentials (if possible)
+        if grep -q "github.com" ~/.git-credentials 2>/dev/null; then
+            local github_user=$(grep "github.com" ~/.git-credentials | grep -oP "https://\K[^:@]+(?=[:@])" | head -1)
+            if [ -n "$github_user" ]; then
+                print_info "GitHub username in stored credentials: $github_user"
+            fi
+        fi
+    else
+        print_warning "No stored credentials file found"
+    fi
+    
+    # Check Git config
+    echo ""
+    print_info "Git configuration:"
+    local git_user=$(git config --global user.name 2>/dev/null)
+    local git_email=$(git config --global user.email 2>/dev/null)
+    [ -n "$git_user" ] && echo "  Username: $git_user"
+    [ -n "$git_email" ] && echo "  Email: $git_email"
+}
+
+# Function to fix 403 authentication errors
+fix_403_error() {
+    echo ""
+    print_info "=== Fix 403 Permission Denied Error ==="
+    echo ""
+    
+    print_warning "403 errors typically occur when:"
+    echo "  1. Wrong account credentials are cached"
+    echo "  2. Account doesn't have permission to the repository"
+    echo "  3. Repository URL uses HTTPS with wrong credentials"
+    echo ""
+    
+    # Check current account
+    check_current_account
+    
+    echo ""
+    print_info "=== Solutions ==="
+    echo ""
+    echo "1) Clear all stored credentials and re-authenticate"
+    echo "2) Switch to SSH authentication (recommended)"
+    echo "3) Update remote URL to use correct account"
+    echo "4) Manual credential fix (advanced)"
+    echo "5) Back to main menu"
+    echo ""
+    read -p "Select a solution (1-5): " fix_choice
+    
+    case $fix_choice in
+        1)
+            clear_credentials
+            echo ""
+            print_info "Now try your Git operation again"
+            print_info "You'll be prompted for your credentials"
+            ;;
+        2)
+            echo ""
+            print_info "Setting up SSH authentication..."
+            setup_ssh_keys
+            echo ""
+            print_warning "Don't forget to update your remote URL to use SSH:"
+            echo "  git remote set-url origin git@github.com:username/repository.git"
+            ;;
+        3)
+            echo ""
+            print_info "Current remote URLs:"
+            git remote -v 2>/dev/null || print_warning "Not in a git repository"
+            echo ""
+            read -p "Enter the correct GitHub username: " correct_user
+            read -p "Enter the repository name: " repo_name
+            echo ""
+            echo "Choose protocol:"
+            echo "1) HTTPS: https://github.com/$correct_user/$repo_name.git"
+            echo "2) SSH: git@github.com:$correct_user/$repo_name.git"
+            read -p "Select protocol (1-2): " protocol_choice
+            
+            case $protocol_choice in
+                1)
+                    local new_url="https://github.com/$correct_user/$repo_name.git"
+                    ;;
+                2)
+                    local new_url="git@github.com:$correct_user/$repo_name.git"
+                    ;;
+                *)
+                    print_error "Invalid choice"
+                    return
+                    ;;
+            esac
+            
+            echo ""
+            print_info "Updating remote URL to: $new_url"
+            if git remote set-url origin "$new_url" 2>/dev/null; then
+                print_success "Remote URL updated successfully!"
+                echo ""
+                git remote -v
+            else
+                print_error "Failed to update remote URL. Are you in a git repository?"
+            fi
+            ;;
+        4)
+            echo ""
+            print_warning "Manual credential fix:"
+            echo ""
+            echo "1. Edit ~/.git-credentials file:"
+            echo "   nano ~/.git-credentials"
+            echo ""
+            echo "2. Update or add line in this format:"
+            echo "   https://USERNAME:TOKEN@github.com"
+            echo ""
+            echo "3. For personal access token:"
+            echo "   - Go to: https://github.com/settings/tokens"
+            echo "   - Generate new token (classic)"
+            echo "   - Use token as password"
+            echo ""
+            read -p "Press Enter to continue..."
+            ;;
+        5)
+            return
+            ;;
+        *)
+            print_error "Invalid choice"
+            ;;
+    esac
+}
+
+# Function to switch GitHub accounts
+switch_account() {
+    echo ""
+    print_info "=== Switch GitHub Account ==="
+    echo ""
+    
+    # Show current account
+    check_current_account
+    
+    echo ""
+    print_info "To switch accounts:"
+    echo ""
+    echo "1) Clear current credentials"
+    echo "2) Configure new account in Git"
+    echo "3) Set up authentication for new account"
+    echo "4) Cancel"
+    echo ""
+    read -p "Select an option (1-4): " switch_choice
+    
+    case $switch_choice in
+        1)
+            clear_credentials
+            print_success "Credentials cleared. Now configure your new account."
+            ;;
+        2)
+            configure_git_user
+            ;;
+        3)
+            echo ""
+            echo "Choose authentication method:"
+            echo "1) HTTPS with credential caching"
+            echo "2) SSH key authentication"
+            read -p "Select method (1-2): " auth_method
+            
+            case $auth_method in
+                1)
+                    clear_credentials
+                    setup_https_credentials
+                    ;;
+                2)
+                    setup_ssh_keys
+                    ;;
+                *)
+                    print_error "Invalid choice"
+                    ;;
+            esac
+            ;;
+        4)
+            return
+            ;;
+        *)
+            print_error "Invalid choice"
+            ;;
+    esac
 }
 
 # Function to test Git configuration
@@ -347,9 +698,14 @@ show_menu() {
     echo "2) Configure Git user information (username & email)"
     echo "3) Setup HTTPS credential caching"
     echo "4) Setup SSH key authentication"
-    echo "5) Test configuration"
-    echo "6) Show help"
-    echo "7) Exit"
+    echo "5) Remove SSH keys"
+    echo "6) Test configuration"
+    echo "7) Check which account is authenticated"
+    echo "8) Clear stored credentials (fix wrong account)"
+    echo "9) Fix 403 Permission Denied error"
+    echo "10) Switch GitHub accounts"
+    echo "11) Show help"
+    echo "12) Exit"
     echo ""
 }
 
@@ -365,7 +721,7 @@ main() {
     
     while true; do
         show_menu
-        read -p "Select an option (1-7): " choice
+        read -p "Select an option (1-12): " choice
         
         case $choice in
             1)
@@ -383,18 +739,33 @@ main() {
                 setup_ssh_keys
                 ;;
             5)
-                test_git_config
+                remove_ssh_keys
                 ;;
             6)
-                show_help
+                test_git_config
                 ;;
             7)
+                check_current_account
+                ;;
+            8)
+                clear_credentials
+                ;;
+            9)
+                fix_403_error
+                ;;
+            10)
+                switch_account
+                ;;
+            11)
+                show_help
+                ;;
+            12)
                 echo ""
                 print_success "Thank you for using Git Login Manager!"
                 exit 0
                 ;;
             *)
-                print_error "Invalid option. Please select 1-7."
+                print_error "Invalid option. Please select 1-12."
                 ;;
         esac
         
